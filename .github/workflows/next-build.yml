@@ -8,6 +8,7 @@
 #
 
 name: build-next
+run-name: Build and publish next images for ${{ github.ref_name }} @ ${{ github.sha }}
 
 on:
   workflow_dispatch:

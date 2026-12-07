@@ -19,7 +19,11 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,6 +45,11 @@ import org.slf4j.LoggerFactory;
  * rejected. The same variable is read by the callers that restrict which URLs a devfile may refer
  * to and which hosts the user's credentials are sent to, so that one switch restores the behaviour
  * these deployments had before the checks existed. See {@link #isCheckEnabled()}.
+ *
+ * <p>Instead of turning the check off altogether, a deployment can name the sources it has to reach
+ * in the {@value #ALLOWED_SOURCES_URLS} environment variable. A URL covered by that list is
+ * accepted whatever it resolves to, while every other URL is still checked. See {@link
+ * #isAllowedSource(String)}.
  */
 public final class UrlTargetValidator {
 
@@ -54,8 +63,19 @@ public final class UrlTargetValidator {
    */
   public static final String URL_DESTINATION_CHECK = "URL_DESTINATION_CHECK";
 
+  /**
+   * Name of the environment variable holding the sources the destination check is not applied to, a
+   * comma separated list of URLs. A URL is covered by an entry when it is that entry or lies under
+   * it, so {@code https://gitlab.internal:8443/group} covers the files of every repository in that
+   * group but nothing outside it. An entry given as a bare host covers that host on either scheme.
+   */
+  public static final String ALLOWED_SOURCES_URLS = "CHE_ALLOWED__SOURCES__URLS";
+
   /** Resolved value of {@link #URL_DESTINATION_CHECK}, {@code null} until it is first read. */
   private static volatile Boolean checkEnabled;
+
+  /** Resolved value of {@link #ALLOWED_SOURCES_URLS}, {@code null} until it is first read. */
+  private static volatile List<String> allowedSourcesUrls;
 
   private UrlTargetValidator() {}
 
@@ -82,6 +102,128 @@ public final class UrlTargetValidator {
       }
     }
     return enabled;
+  }
+
+  /**
+   * Tells whether the given URL is covered by the {@value #ALLOWED_SOURCES_URLS} list, that is
+   * whether it is one of its entries or lies under one of them.
+   *
+   * <p>Both sides are compared as {@code scheme://host[:port]/path}, with the scheme and the host
+   * lowercased, a default port dropped and a trailing slash removed, so that the way a URL happens
+   * to be written does not decide whether it matches. The path has to match on a segment boundary:
+   * an entry of {@code https://example.com/org} covers {@code https://example.com/org/repo} but not
+   * {@code https://example.com/organisation}.
+   *
+   * @param url the URL about to be requested, may be null
+   * @return true if the URL is an allowed source
+   */
+  @VisibleForTesting
+  static boolean isAllowedSource(String url) {
+    List<String> allowed = allowedSourcesUrls();
+    if (allowed.isEmpty() || isNullOrEmpty(url)) {
+      return false;
+    }
+    Optional<String> normalizedUrl = normalize(url);
+    if (normalizedUrl.isEmpty()) {
+      return false;
+    }
+    String target = normalizedUrl.get();
+    // the scheme an entry written as a bare host is read on, so that such an entry covers the URL
+    // whichever of http and https it uses
+    String scheme = target.substring(0, target.indexOf("://"));
+    for (String entry : allowed) {
+      Optional<String> prefix = normalize(entry.contains("://") ? entry : scheme + "://" + entry);
+      if (prefix.isPresent()
+          && (target.equals(prefix.get()) || target.startsWith(prefix.get() + "/"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Reads {@value #ALLOWED_SOURCES_URLS} once and remembers it, as {@link #isCheckEnabled()} does
+   * with its own variable.
+   */
+  private static List<String> allowedSourcesUrls() {
+    List<String> allowed = allowedSourcesUrls;
+    if (allowed == null) {
+      allowed = parseAllowedSourcesUrls(System.getenv(ALLOWED_SOURCES_URLS));
+      allowedSourcesUrls = allowed;
+      if (!allowed.isEmpty()) {
+        LOG.info(
+            "{} names the sources the destination check is not applied to: {}",
+            ALLOWED_SOURCES_URLS,
+            allowed);
+      }
+    }
+    return allowed;
+  }
+
+  /**
+   * Parses the comma separated value of {@value #ALLOWED_SOURCES_URLS} into the list of sources the
+   * destination check is not applied to. Blank entries are dropped, so that a trailing comma or a
+   * value spread over several lines does not allow anything.
+   */
+  @VisibleForTesting
+  static List<String> parseAllowedSourcesUrls(String value) {
+    if (isNullOrEmpty(value)) {
+      return Collections.emptyList();
+    }
+    List<String> urls = new ArrayList<>();
+    for (String entry : value.split(",")) {
+      String trimmed = entry.trim();
+      if (!trimmed.isEmpty()) {
+        urls.add(trimmed);
+      }
+    }
+    return Collections.unmodifiableList(urls);
+  }
+
+  /**
+   * Rewrites a URL into the form the {@value #ALLOWED_SOURCES_URLS} entries are compared in, empty
+   * if it is not an absolute URL with a host. The query and the fragment are left out: they are not
+   * what a URL addresses, and an entry carrying one would never match.
+   */
+  private static Optional<String> normalize(String url) {
+    final URI uri;
+    try {
+      uri = new URI(url.trim());
+    } catch (URISyntaxException e) {
+      return Optional.empty();
+    }
+    String scheme = uri.getScheme();
+    String host = uri.getHost();
+    if (isNullOrEmpty(scheme) || isNullOrEmpty(host)) {
+      return Optional.empty();
+    }
+    scheme = scheme.toLowerCase(Locale.ROOT);
+    StringBuilder normalized =
+        new StringBuilder(scheme).append("://").append(host.toLowerCase(Locale.ROOT));
+    int port = uri.getPort();
+    if (port != -1 && port != defaultPort(scheme)) {
+      normalized.append(':').append(port);
+    }
+    String path = uri.getPath();
+    if (!isNullOrEmpty(path)) {
+      int end = path.length();
+      while (end > 0 && path.charAt(end - 1) == '/') {
+        end--;
+      }
+      normalized.append(path, 0, end);
+    }
+    return Optional.of(normalized.toString());
+  }
+
+  private static int defaultPort(String scheme) {
+    switch (scheme) {
+      case "http":
+        return 80;
+      case "https":
+        return 443;
+      default:
+        return -1;
+    }
   }
 
   /**
@@ -124,13 +266,14 @@ public final class UrlTargetValidator {
   /**
    * Throws if the given URL may not be requested by the server, either because of its scheme or
    * because its host resolves to an address the server may not be pointed at. Does nothing when the
-   * check is {@link #isCheckEnabled() turned off}.
+   * check is {@link #isCheckEnabled() turned off} or when the URL is one of the {@value
+   * #ALLOWED_SOURCES_URLS} sources.
    *
    * @param url the URL about to be requested
    * @throws IOException if the URL is malformed or its target is not allowed
    */
   public static void validate(String url) throws IOException {
-    if (!isCheckEnabled()) {
+    if (!isCheckEnabled() || isAllowedSource(url)) {
       return;
     }
 

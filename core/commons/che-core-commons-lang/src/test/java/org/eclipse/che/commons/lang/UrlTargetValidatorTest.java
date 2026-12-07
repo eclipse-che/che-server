@@ -11,12 +11,18 @@
  */
 package org.eclipse.che.commons.lang;
 
+import static java.util.Arrays.asList;
+import static java.util.Collections.singletonList;
+import static org.eclipse.che.commons.lang.UrlTargetValidator.ALLOWED_SOURCES_URLS;
 import static org.eclipse.che.commons.lang.UrlTargetValidator.URL_DESTINATION_CHECK;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
+import java.lang.reflect.Field;
+import java.util.Collections;
+import java.util.List;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -25,8 +31,21 @@ import org.testng.annotations.Test;
 public class UrlTargetValidatorTest {
 
   @AfterMethod
-  public void restoreCheck() {
+  public void restoreCheck() throws Exception {
     UrlTargetValidator.setCheckEnabled(null);
+    setAllowedSourcesUrls(null);
+  }
+
+  /**
+   * Forces the resolved value of {@value UrlTargetValidator#ALLOWED_SOURCES_URLS}, or restores it
+   * with {@code null} so that the environment is read again. The field is written directly rather
+   * than through a setter, so that the class carries nothing that only the tests need; the tests
+   * cannot set an environment variable.
+   */
+  private static void setAllowedSourcesUrls(List<String> urls) throws Exception {
+    Field field = UrlTargetValidator.class.getDeclaredField("allowedSourcesUrls");
+    field.setAccessible(true);
+    field.set(null, urls == null ? null : Collections.unmodifiableList(urls));
   }
 
   @DataProvider
@@ -155,6 +174,123 @@ public class UrlTargetValidatorTest {
   public void shouldKeepCheckingWhenTurningOffIsNotRequested() {
     UrlTargetValidator.setCheckEnabled(true);
 
+    assertFalse(UrlTargetValidator.isAllowed("http://169.254.169.254/latest/meta-data/"));
+  }
+
+  @DataProvider
+  public Object[][] allowedSourcesValues() {
+    return new Object[][] {
+      {null, Collections.emptyList()},
+      {"", Collections.emptyList()},
+      {"   ", Collections.emptyList()},
+      {",, ,", Collections.emptyList()},
+      {"https://scm.internal", singletonList("https://scm.internal")},
+      {
+        " https://scm.internal , http://10.0.0.1:8080/raw ,",
+        asList("https://scm.internal", "http://10.0.0.1:8080/raw")
+      },
+    };
+  }
+
+  @Test(dataProvider = "allowedSourcesValues")
+  public void shouldParseTheAllowedSourcesEnvValue(String value, List<String> expected) {
+    assertEquals(
+        UrlTargetValidator.parseAllowedSourcesUrls(value),
+        expected,
+        "for " + ALLOWED_SOURCES_URLS + "=" + value);
+  }
+
+  @DataProvider
+  public Object[][] urlsCoveredByAllowedSources() {
+    return new Object[][] {
+      // the entry itself, however it is written
+      {"https://scm.internal", "https://scm.internal"},
+      {"https://scm.internal", "https://scm.internal/"},
+      {"https://scm.internal", "https://SCM.Internal/"},
+      {"https://scm.internal", "https://scm.internal:443/"},
+      {"https://scm.internal/", "https://scm.internal"},
+      {"http://169.254.169.254:80/", "http://169.254.169.254"},
+      // anything under the entry
+      {"https://scm.internal", "https://scm.internal/group/repo/devfile.yaml"},
+      {"https://scm.internal/group", "https://scm.internal/group/repo/devfile.yaml"},
+      {"https://scm.internal/group/", "https://scm.internal/group/repo"},
+      {"https://scm.internal", "https://scm.internal/raw?ref=main#L1"},
+      // an entry written as a bare host covers either scheme
+      {"scm.internal", "https://scm.internal/group/repo"},
+      {"scm.internal", "http://scm.internal/group/repo"},
+    };
+  }
+
+  @Test(dataProvider = "urlsCoveredByAllowedSources")
+  public void shouldSkipTheCheckForAnAllowedSource(String entry, String url) throws Exception {
+    setAllowedSourcesUrls(singletonList(entry));
+
+    assertTrue(UrlTargetValidator.isAllowedSource(url), url + " should be covered by " + entry);
+    UrlTargetValidator.validate(url);
+    assertTrue(UrlTargetValidator.isAllowed(url), url + " should be reachable");
+  }
+
+  @DataProvider
+  public Object[][] urlsNotCoveredByAllowedSources() {
+    return new Object[][] {
+      // a host that merely starts or ends with the entry is another host
+      {"https://scm.internal", "https://scm.internal.example.com/repo"},
+      {"https://scm.internal", "https://evil-scm.internal/repo"},
+      // the path has to match on a segment boundary
+      {"https://scm.internal/group", "https://scm.internal/groupies/repo"},
+      // the scheme and the port are part of the entry
+      {"https://scm.internal", "http://scm.internal/repo"},
+      {"https://scm.internal", "https://scm.internal:8443/repo"},
+      {"https://scm.internal:8443", "https://scm.internal/repo"},
+      // a URL that is not an absolute http(s) URL with a host matches nothing
+      {"scm.internal", "file:///etc/passwd"},
+      {"scm.internal", "/group/repo"},
+      {"scm.internal", null},
+    };
+  }
+
+  @Test(dataProvider = "urlsNotCoveredByAllowedSources")
+  public void shouldKeepCheckingAUrlOutsideTheAllowedSources(String entry, String url)
+      throws Exception {
+    setAllowedSourcesUrls(singletonList(entry));
+
+    assertFalse(
+        UrlTargetValidator.isAllowedSource(url), url + " should not be covered by " + entry);
+  }
+
+  @Test(dataProvider = "disallowedUrls")
+  public void shouldKeepCheckingWhenNoSourceIsAllowed(String url) throws Exception {
+    setAllowedSourcesUrls(Collections.emptyList());
+
+    assertFalse(UrlTargetValidator.isAllowedSource(url), url + " should not be an allowed source");
+    assertFalse(UrlTargetValidator.isAllowed(url), url + " should not be reachable");
+  }
+
+  /**
+   * An allowed source only lifts the destination check off the URLs it covers, it does not switch
+   * the check off for the rest.
+   */
+  @Test
+  public void shouldKeepCheckingTheOtherUrls() throws Exception {
+    setAllowedSourcesUrls(singletonList("http://169.254.169.254"));
+
+    assertTrue(UrlTargetValidator.isAllowed("http://169.254.169.254/latest/meta-data/"));
+    assertFalse(UrlTargetValidator.isAllowed("http://169.254.169.253/latest/meta-data/"));
+    assertFalse(UrlTargetValidator.isAllowed("http://127.0.0.1/"));
+  }
+
+  /**
+   * The variable is not set in the environment the tests run in, so resolving it from there is the
+   * unset case, and it has to leave every URL checked.
+   */
+  @Test
+  public void shouldAllowNoSourceWhenTheEnvVariableIsNotSet() throws Exception {
+    assertNull(
+        System.getenv(ALLOWED_SOURCES_URLS),
+        ALLOWED_SOURCES_URLS + " must not be set for this test to mean anything");
+    setAllowedSourcesUrls(null);
+
+    assertFalse(UrlTargetValidator.isAllowedSource("http://169.254.169.254/latest/meta-data/"));
     assertFalse(UrlTargetValidator.isAllowed("http://169.254.169.254/latest/meta-data/"));
   }
 }

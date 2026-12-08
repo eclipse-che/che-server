@@ -203,21 +203,29 @@ public class UrlTargetValidatorTest {
   @DataProvider
   public Object[][] urlsCoveredByAllowedSources() {
     return new Object[][] {
-      // the entry itself, however it is written
+      // the host itself, however it is written
       {"https://scm.internal", "https://scm.internal"},
       {"https://scm.internal", "https://scm.internal/"},
       {"https://scm.internal", "https://SCM.Internal/"},
-      {"https://scm.internal", "https://scm.internal:443/"},
+      {"https://SCM.Internal", "https://scm.internal/"},
       {"https://scm.internal/", "https://scm.internal"},
       {"http://169.254.169.254:80/", "http://169.254.169.254"},
-      // anything under the entry
+      // anything on that host
       {"https://scm.internal", "https://scm.internal/group/repo/devfile.yaml"},
-      {"https://scm.internal/group", "https://scm.internal/group/repo/devfile.yaml"},
-      {"https://scm.internal/group/", "https://scm.internal/group/repo"},
       {"https://scm.internal", "https://scm.internal/raw?ref=main#L1"},
-      // an entry written as a bare host covers either scheme
+      // the port of the entry and of the URL are both left out
+      {"https://scm.internal", "https://scm.internal:443/"},
+      {"https://scm.internal", "https://scm.internal:8443/repo"},
+      {"https://scm.internal:8443", "https://scm.internal/repo"},
+      {"scm.internal:8443", "https://scm.internal/repo"},
+      // so is the path of the entry
+      {"https://scm.internal/group", "https://scm.internal/other/repo"},
+      {"https://scm.internal/group/", "https://scm.internal"},
+      // and so is the scheme
+      {"https://scm.internal", "http://scm.internal/repo"},
       {"scm.internal", "https://scm.internal/group/repo"},
       {"scm.internal", "http://scm.internal/group/repo"},
+      {"scm.internal/group", "http://scm.internal/group/repo"},
     };
   }
 
@@ -236,13 +244,17 @@ public class UrlTargetValidatorTest {
       // a host that merely starts or ends with the entry is another host
       {"https://scm.internal", "https://scm.internal.example.com/repo"},
       {"https://scm.internal", "https://evil-scm.internal/repo"},
-      // the path has to match on a segment boundary
-      {"https://scm.internal/group", "https://scm.internal/groupies/repo"},
-      // the scheme and the port are part of the entry
-      {"https://scm.internal", "http://scm.internal/repo"},
-      {"https://scm.internal", "https://scm.internal:8443/repo"},
-      {"https://scm.internal:8443", "https://scm.internal/repo"},
-      // a URL that is not an absolute http(s) URL with a host matches nothing
+      // a subdomain of the entry is another host too
+      {"scm.internal", "https://git.scm.internal/repo"},
+      {"git.scm.internal", "https://scm.internal/repo"},
+      // the credentials and the path of the URL are not read as its host
+      {"scm.internal", "https://scm.internal@evil.example.com/repo"},
+      {"scm.internal", "https://evil.example.com/scm.internal"},
+      // only an entry may be written as a bare host: a URL under check that carries no scheme is
+      // not given one, so that it cannot be matched on a host it does not name
+      {"169.254.169.254", "169.254.169.254/latest/meta-data/"},
+      {"scm.internal", "mailto:someone@scm.internal"},
+      // a URL that is not an absolute URL with a host matches nothing
       {"scm.internal", "file:///etc/passwd"},
       {"scm.internal", "/group/repo"},
       {"scm.internal", null},

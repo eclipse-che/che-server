@@ -46,8 +46,8 @@ import org.slf4j.LoggerFactory;
  * to and which hosts the user's credentials are sent to, so that one switch restores the behaviour
  * these deployments had before the checks existed. See {@link #isCheckEnabled()}.
  *
- * <p>Instead of turning the check off altogether, a deployment can name the sources it has to reach
- * in the {@value #ALLOWED_SOURCES_URLS} environment variable. A URL covered by that list is
+ * <p>Instead of turning the check off altogether, a deployment can name the hosts it has to reach
+ * in the {@value #ALLOWED_SOURCES_URLS} environment variable. A URL on one of those hosts is
  * accepted whatever it resolves to, while every other URL is still checked. See {@link
  * #isAllowedSource(String)}.
  */
@@ -65,9 +65,9 @@ public final class UrlTargetValidator {
 
   /**
    * Name of the environment variable holding the sources the destination check is not applied to, a
-   * comma separated list of URLs. A URL is covered by an entry when it is that entry or lies under
-   * it, so {@code https://gitlab.internal:8443/group} covers the files of every repository in that
-   * group but nothing outside it. An entry given as a bare host covers that host on either scheme.
+   * comma separated list of hosts. Only the host is compared: an entry may be written as a bare
+   * host, {@code gitlab.internal}, or as a URL, {@code https://gitlab.internal:8443/group}, and
+   * either way it covers that host on any scheme, port and path.
    */
   public static final String ALLOWED_SOURCES_URLS = "CHE_ALLOWED__SOURCES__URLS";
 
@@ -106,13 +106,13 @@ public final class UrlTargetValidator {
 
   /**
    * Tells whether the given URL is covered by the {@value #ALLOWED_SOURCES_URLS} list, that is
-   * whether it is one of its entries or lies under one of them.
+   * whether its host is one of the hosts named there.
    *
-   * <p>Both sides are compared as {@code scheme://host[:port]/path}, with the scheme and the host
-   * lowercased, a default port dropped and a trailing slash removed, so that the way a URL happens
-   * to be written does not decide whether it matches. The path has to match on a segment boundary:
-   * an entry of {@code https://example.com/org} covers {@code https://example.com/org/repo} but not
-   * {@code https://example.com/organisation}.
+   * <p>Only the host is compared, lowercased on both sides; the scheme, the port and the path are
+   * left out, so that the way an entry happens to be written does not decide whether it matches.
+   * The host has to be the same host: an entry of {@code example.com} does not cover {@code
+   * git.example.com}, and the check is what stands between a user supplied URL and the cluster
+   * network, so a subdomain it was not meant to name must not slip through it.
    *
    * @param url the URL about to be requested, may be null
    * @return true if the URL is an allowed source
@@ -123,18 +123,12 @@ public final class UrlTargetValidator {
     if (allowed.isEmpty() || isNullOrEmpty(url)) {
       return false;
     }
-    Optional<String> normalizedUrl = normalize(url);
-    if (normalizedUrl.isEmpty()) {
+    Optional<String> target = urlHost(url);
+    if (target.isEmpty()) {
       return false;
     }
-    String target = normalizedUrl.get();
-    // the scheme an entry written as a bare host is read on, so that such an entry covers the URL
-    // whichever of http and https it uses
-    String scheme = target.substring(0, target.indexOf("://"));
     for (String entry : allowed) {
-      Optional<String> prefix = normalize(entry.contains("://") ? entry : scheme + "://" + entry);
-      if (prefix.isPresent()
-          && (target.equals(prefix.get()) || target.startsWith(prefix.get() + "/"))) {
+      if (entryHost(entry).filter(target.get()::equals).isPresent()) {
         return true;
       }
     }
@@ -181,49 +175,38 @@ public final class UrlTargetValidator {
   }
 
   /**
-   * Rewrites a URL into the form the {@value #ALLOWED_SOURCES_URLS} entries are compared in, empty
-   * if it is not an absolute URL with a host. The query and the fragment are left out: they are not
-   * what a URL addresses, and an entry carrying one would never match.
+   * Reads the host out of the URL under check, empty unless it is written as an absolute URL with a
+   * host. A value carrying no scheme is <em>not</em> read as a bare host the way an {@value
+   * #ALLOWED_SOURCES_URLS} entry is: reading one would invent a host for a value that does not name
+   * one, and {@code 169.254.169.254/latest} would then be matched against the entries as if the
+   * user had written a URL, exempting it from a check it was never compared under.
    */
-  private static Optional<String> normalize(String url) {
+  private static Optional<String> urlHost(String url) {
+    String trimmed = url.trim();
+    return trimmed.contains("://") ? parseHost(trimmed) : Optional.empty();
+  }
+
+  /**
+   * Reads the host out of an {@value #ALLOWED_SOURCES_URLS} entry, which may be written as a bare
+   * host rather than as a URL. Such an entry is read under a scheme it does not carry, as without
+   * one {@code gitlab.internal:8443} would be parsed as a scheme and {@code gitlab.internal} as a
+   * path.
+   */
+  private static Optional<String> entryHost(String entry) {
+    String trimmed = entry.trim();
+    return parseHost(trimmed.contains("://") ? trimmed : "https://" + trimmed);
+  }
+
+  /** Reads the host out of an absolute URL, lowercased, empty if it has none. */
+  private static Optional<String> parseHost(String url) {
     final URI uri;
     try {
-      uri = new URI(url.trim());
+      uri = new URI(url);
     } catch (URISyntaxException e) {
       return Optional.empty();
     }
-    String scheme = uri.getScheme();
     String host = uri.getHost();
-    if (isNullOrEmpty(scheme) || isNullOrEmpty(host)) {
-      return Optional.empty();
-    }
-    scheme = scheme.toLowerCase(Locale.ROOT);
-    StringBuilder normalized =
-        new StringBuilder(scheme).append("://").append(host.toLowerCase(Locale.ROOT));
-    int port = uri.getPort();
-    if (port != -1 && port != defaultPort(scheme)) {
-      normalized.append(':').append(port);
-    }
-    String path = uri.getPath();
-    if (!isNullOrEmpty(path)) {
-      int end = path.length();
-      while (end > 0 && path.charAt(end - 1) == '/') {
-        end--;
-      }
-      normalized.append(path, 0, end);
-    }
-    return Optional.of(normalized.toString());
-  }
-
-  private static int defaultPort(String scheme) {
-    switch (scheme) {
-      case "http":
-        return 80;
-      case "https":
-        return 443;
-      default:
-        return -1;
-    }
+    return isNullOrEmpty(host) ? Optional.empty() : Optional.of(host.toLowerCase(Locale.ROOT));
   }
 
   /**

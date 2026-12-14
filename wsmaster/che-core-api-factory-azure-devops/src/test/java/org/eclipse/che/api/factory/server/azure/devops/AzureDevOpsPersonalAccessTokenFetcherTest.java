@@ -257,11 +257,10 @@ public class AzureDevOpsPersonalAccessTokenFetcherTest {
 
   /**
    * The provider URL of a token comes from a secret in the user's namespace, so it must not become
-   * a way of having the server reach whatever the namespace owner names. Private networks are
-   * reachable, the cloud metadata endpoint is not.
+   * a way of having the server reach whatever the namespace owner names.
    */
   @Test
-  public void shouldNotContactBlockedAddresses() throws Exception {
+  public void shouldNotContactPrivateAddresses() throws Exception {
     personalAccessTokenFetcher =
         new AzureDevOpsPersonalAccessTokenFetcher(
             "localhost",
@@ -272,7 +271,7 @@ public class AzureDevOpsPersonalAccessTokenFetcherTest {
 
     PersonalAccessTokenParams params =
         new PersonalAccessTokenParams(
-            "https://169.254.169.254",
+            "https://10.0.0.1",
             "azure-devops",
             "token-name",
             "tid-23434",

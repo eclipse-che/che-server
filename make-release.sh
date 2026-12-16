@@ -115,7 +115,7 @@ commitChangeOrCreatePR() {
     aBRANCH="$2"
     PR_BRANCH="$3"
 
-    COMMIT_MSG="chore: Bump to ${aVERSION} in ${aBRANCH}"
+    COMMIT_MSG="chore(release): Bump to ${aVERSION} in ${aBRANCH}"
 
     # commit change into branch
     git commit -asm "${COMMIT_MSG}"
@@ -142,7 +142,7 @@ tagAndCommit() {
     cd $1
     # this branch isn't meant to be pushed
     git checkout -b release-${CHE_VERSION}
-    git commit -asm "chore: Release version ${CHE_VERSION}"
+    git commit -asm "chore(release): Release version ${CHE_VERSION}"
     if [ $(git tag -l "$CHE_VERSION") ]; then
         echo "tag ${CHE_VERSION} already exists! recreating ..."
         git tag -d ${CHE_VERSION}
@@ -265,7 +265,7 @@ updateImageTagsInCheServer() {
         sed_in_place -r -e "s#che.workspace.devfile.default_editor=eclipse/che-theia/.*#che.workspace.devfile.default_editor=eclipse/che-theia/$plugin_version#g" assembly/assembly-wsmaster-war/src/main/webapp/WEB-INF/classes/che/che.properties
 
         if [[ $(git diff --stat) != '' ]]; then
-            git commit -asm "chore: Set ${CHE_VERSION} release image tags"
+            git commit -asm "chore(release): Set ${CHE_VERSION} release image tags"
             git pull origin "${BRANCH}" || true
             git push origin "${BRANCH}"
         fi

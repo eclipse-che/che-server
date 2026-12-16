@@ -8,6 +8,7 @@
 #
 
 name: Release Che Server
+run-name: Release Che Server ${{ inputs.version }} on ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
@@ -38,12 +39,39 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v3
-        with: 
+        with:
           path: che-server
           fetch-depth: 0
-      - name: Check existing tag
+      - name: Display release parameters
+        env:
+          VERSION: ${{ inputs.version }}
+          FORCE_RECREATE_TAGS: ${{ inputs.forceRecreateTags }}
+          REBUILD_FROM_EXISTING: ${{ inputs.rebuildFromExistingTags }}
+          BUILD_AND_PUSH: ${{ inputs.buildAndPushImages }}
+          BUMP_NEXT: ${{ inputs.bumpNextVersion }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          TRIGGERED_BY: ${{ github.actor }}
         run: |
-          if [[ "$FORCE_RECREATE_TAGS" == "false" ]] && [[ $(cd che && git ls-remote --exit-code origin refs/tags/${{ github.event.inputs.version }}) ]]; then
+          echo "=== Release Parameters ==="
+          echo "Version: ${VERSION}"
+          echo "Force recreate tags: ${FORCE_RECREATE_TAGS}"
+          echo "Rebuild from existing tags: ${REBUILD_FROM_EXISTING}"
+          echo "Build and push images: ${BUILD_AND_PUSH}"
+          echo "Bump next version: ${BUMP_NEXT}"
+          echo "Branch: ${REF_NAME}"
+          echo "Commit SHA: ${COMMIT_SHA}"
+          echo "Triggered by: ${TRIGGERED_BY}"
+          echo "=========================="
+
+          # Validate version format
+          [[ "${VERSION}" =~ ^7\.[0-9]+\.[0-9]+$ ]] || { echo "[ERROR] Invalid version: ${VERSION}"; exit 1; }
+      - name: Check existing tag
+        env:
+          VERSION: ${{ inputs.version }}
+          FORCE_RECREATE_TAGS: ${{ inputs.forceRecreateTags }}
+        run: |
+          if [[ "${FORCE_RECREATE_TAGS}" == "false" ]] && [[ $(cd che-server && git ls-remote --exit-code origin refs/tags/${VERSION}) ]]; then
             echo "cannot create release, when tag already exists"
             exit 1
           fi
@@ -88,28 +116,26 @@ jobs:
           javac -version
           which javac
       - name: Release
+        env:
+          CHE_VERSION: ${{ inputs.version }}
+          CHE_MAVEN_SETTINGS: ${{ secrets.CHE_MAVEN_SETTINGS }}
+          CHE_OSS_SONATYPE_GPG_KEY: ${{ secrets.CHE_OSS_SONATYPE_GPG_KEY }}
+          CHE_OSS_SONATYPE_PASSPHRASE: ${{ secrets.CHE_OSS_SONATYPE_PASSPHRASE }}
+          CHE_GITHUB_SSH_KEY: ${{ secrets.CHE_GITHUB_SSH_KEY }}
+          CHE_NPM_AUTH_TOKEN: ${{ secrets.CHE_NPM_AUTH_TOKEN }}
+          DEPLOY_TO_NEXUS: ${{ inputs.deployOnNexus }}
+          AUTORELEASE_ON_NEXUS: ${{ inputs.autoReleaseOnNexus }}
+          REBUILD_FROM_EXISTING_TAGS: ${{ inputs.rebuildFromExistingTags }}
+          BUILD_AND_PUSH_IMAGES: ${{ inputs.buildAndPushImages }}
+          BUMP_NEXT_VERSION: ${{ inputs.bumpNextVersion }}
+          QUAY_ECLIPSE_CHE_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_ECLIPSE_CHE_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+          GITHUB_TOKEN: ${{ secrets.CHE_BOT_GITHUB_TOKEN }}
+          CHE_BOT_GITHUB_TOKEN: ${{ secrets.CHE_BOT_GITHUB_TOKEN }}
         run: |
-          export CHE_VERSION="${{ github.event.inputs.version }}"
           echo "CHE_VERSION=${CHE_VERSION}"
-
-          export CHE_MAVEN_SETTINGS=${{ secrets.CHE_MAVEN_SETTINGS}}
-          export CHE_OSS_SONATYPE_GPG_KEY=${{ secrets.CHE_OSS_SONATYPE_GPG_KEY}}
-          export CHE_OSS_SONATYPE_PASSPHRASE=${{ secrets.CHE_OSS_SONATYPE_PASSPHRASE}}
-          export CHE_GITHUB_SSH_KEY=${{ secrets.CHE_GITHUB_SSH_KEY}}
-          export CHE_NPM_AUTH_TOKEN=${{ secrets.CHE_NPM_AUTH_TOKEN}}
-
-          export DEPLOY_TO_NEXUS="${{ github.event.inputs.deployOnNexus }}"
-          export AUTORELEASE_ON_NEXUS="${{ github.event.inputs.autoReleaseOnNexus }}"
-          export REBUILD_FROM_EXISTING_TAGS="${{ github.event.inputs.rebuildFromExistingTags }}"
-          export BUILD_AND_PUSH_IMAGES="${{ github.event.inputs.buildAndPushImages }}"
-          export BUMP_NEXT_VERSION="${{ github.event.inputs.bumpNextVersion }}"
-
-          export QUAY_ECLIPSE_CHE_USERNAME=${{ secrets.QUAY_USERNAME }}
-          export QUAY_ECLIPSE_CHE_PASSWORD=${{ secrets.QUAY_PASSWORD }}
           git config --global user.name "Mykhailo Kuznietsov"
           git config --global user.email "mkuznets@redhat.com"
-          export GITHUB_TOKEN=${{ secrets.CHE_BOT_GITHUB_TOKEN }}
-          export CHE_BOT_GITHUB_TOKEN=${{ secrets.CHE_BOT_GITHUB_TOKEN }}
           set -e
           # determine which OS we're using: rhel or ubuntu
           cat /etc/os-release || true
@@ -118,16 +144,16 @@ jobs:
         id: create_release
         uses: ncipollo/release-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.CHE_BOT_GITHUB_TOKEN }} 
+          GITHUB_TOKEN: ${{ secrets.CHE_BOT_GITHUB_TOKEN }}
         with:
           allowUpdates: true
-          body: Eclipse Che ${{ github.event.inputs.version }}
+          body: Eclipse Che ${{ inputs.version }}
           draft: false
-          name: Eclipse Che ${{ github.event.inputs.version }}
+          name: Eclipse Che ${{ inputs.version }}
           omitBodyDuringUpdate: true
           omitNameDuringUpdate: true
           prerelease: false
-          tag: ${{ github.event.inputs.version }}
+          tag: ${{ inputs.version }}
           token: ${{ secrets.CHE_BOT_GITHUB_TOKEN }}
       #- name: Create failure MM message
         #if: ${{ failure() }}

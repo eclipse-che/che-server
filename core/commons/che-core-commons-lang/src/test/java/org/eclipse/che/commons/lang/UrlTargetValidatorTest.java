@@ -230,7 +230,8 @@ public class UrlTargetValidatorTest {
   }
 
   @Test(dataProvider = "urlsCoveredByAllowedSources")
-  public void shouldSkipTheCheckForAnAllowedSource(String entry, String url) throws Exception {
+  public void shouldAllowAnAllowedSourceWhateverItResolvesTo(String entry, String url)
+      throws Exception {
     setAllowedSourcesUrls(singletonList(entry));
 
     assertTrue(UrlTargetValidator.isAllowedSource(url), url + " should be covered by " + entry);
@@ -262,16 +263,16 @@ public class UrlTargetValidatorTest {
   }
 
   @Test(dataProvider = "urlsNotCoveredByAllowedSources")
-  public void shouldKeepCheckingAUrlOutsideTheAllowedSources(String entry, String url)
-      throws Exception {
+  public void shouldRejectAUrlOutsideTheAllowedSources(String entry, String url) throws Exception {
     setAllowedSourcesUrls(singletonList(entry));
 
     assertFalse(
         UrlTargetValidator.isAllowedSource(url), url + " should not be covered by " + entry);
+    assertFalse(UrlTargetValidator.isAllowed(url), url + " should not be reachable");
   }
 
   @Test(dataProvider = "disallowedUrls")
-  public void shouldKeepCheckingWhenNoSourceIsAllowed(String url) throws Exception {
+  public void shouldKeepCheckingWhenNoSourceIsNamed(String url) throws Exception {
     setAllowedSourcesUrls(Collections.emptyList());
 
     assertFalse(UrlTargetValidator.isAllowedSource(url), url + " should not be an allowed source");
@@ -279,16 +280,41 @@ public class UrlTargetValidatorTest {
   }
 
   /**
-   * An allowed source only lifts the destination check off the URLs it covers, it does not switch
-   * the check off for the rest.
+   * While no source is named, the address checks are what decides, so the URLs they accept stay
+   * reachable.
+   */
+  @Test(dataProvider = "allowedUrls")
+  public void shouldStillAllowACheckedUrlWhenNoSourceIsNamed(String url) throws Exception {
+    setAllowedSourcesUrls(Collections.emptyList());
+
+    assertFalse(UrlTargetValidator.isAllowedSource(url), url + " should not be an allowed source");
+    assertTrue(UrlTargetValidator.isAllowed(url), url + " should be reachable");
+  }
+
+  /**
+   * Naming a source turns the list into the only way through: a URL it does not cover is refused
+   * even when the address checks would have let it pass.
    */
   @Test
-  public void shouldKeepCheckingTheOtherUrls() throws Exception {
+  public void shouldRejectTheOtherUrlsOnceASourceIsNamed() throws Exception {
     setAllowedSourcesUrls(singletonList("http://169.254.169.254"));
 
     assertTrue(UrlTargetValidator.isAllowed("http://169.254.169.254/latest/meta-data/"));
     assertFalse(UrlTargetValidator.isAllowed("http://169.254.169.253/latest/meta-data/"));
     assertFalse(UrlTargetValidator.isAllowed("http://127.0.0.1/"));
+    // a public host the address checks accept, left out of the list and therefore refused
+    assertFalse(UrlTargetValidator.isAllowed("https://93.184.216.34/devfile.yaml"));
+    assertFalse(UrlTargetValidator.isAllowed("http://8.8.8.8/"));
+  }
+
+  /** Turning the check off is still what lifts it, whatever sources are named. */
+  @Test
+  public void shouldAllowAUrlOutsideTheAllowedSourcesWhenTheCheckIsTurnedOff() throws Exception {
+    setAllowedSourcesUrls(singletonList("https://scm.internal"));
+    UrlTargetValidator.setCheckEnabled(false);
+
+    UrlTargetValidator.validate("https://other.example.com/repo");
+    assertTrue(UrlTargetValidator.isAllowed("https://other.example.com/repo"));
   }
 
   /**

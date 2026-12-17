@@ -46,10 +46,11 @@ import org.slf4j.LoggerFactory;
  * to and which hosts the user's credentials are sent to, so that one switch restores the behaviour
  * these deployments had before the checks existed. See {@link #isCheckEnabled()}.
  *
- * <p>Instead of turning the check off altogether, a deployment can name the hosts it has to reach
- * in the {@value #ALLOWED_SOURCES_URLS} environment variable. A URL on one of those hosts is
- * accepted whatever it resolves to, while every other URL is still checked. See {@link
- * #isAllowedSource(String)}.
+ * <p>Instead of turning the check off altogether, a deployment can name the hosts it may be pointed
+ * at in the {@value #ALLOWED_SOURCES_URLS} environment variable. While that list is set it is the
+ * only thing that decides: a URL on one of those hosts is accepted whatever it resolves to, and a
+ * URL on any other host is rejected without its address being looked at. The address checks
+ * described above apply while the list is empty. See {@link #isAllowedSource(String)}.
  */
 public final class UrlTargetValidator {
 
@@ -64,10 +65,14 @@ public final class UrlTargetValidator {
   public static final String URL_DESTINATION_CHECK = "URL_DESTINATION_CHECK";
 
   /**
-   * Name of the environment variable holding the sources the destination check is not applied to, a
-   * comma separated list of hosts. Only the host is compared: an entry may be written as a bare
-   * host, {@code gitlab.internal}, or as a URL, {@code https://gitlab.internal:8443/group}, and
-   * either way it covers that host on any scheme, port and path.
+   * Name of the environment variable holding the sources the server may be pointed at, a comma
+   * separated list of hosts. While it names at least one host, a URL on one of those hosts is the
+   * only kind of URL accepted, and every other URL is rejected; while it is unset or empty, a URL
+   * is judged by the address its host resolves to instead.
+   *
+   * <p>Only the host is compared: an entry may be written as a bare host, {@code gitlab.internal},
+   * or as a URL, {@code https://gitlab.internal:8443/group}, and either way it covers that host on
+   * any scheme, port and path.
    */
   public static final String ALLOWED_SOURCES_URLS = "CHE_ALLOWED__SOURCES__URLS";
 
@@ -114,6 +119,10 @@ public final class UrlTargetValidator {
    * git.example.com}, and the check is what stands between a user supplied URL and the cluster
    * network, so a subdomain it was not meant to name must not slip through it.
    *
+   * <p>An empty list covers nothing, so this is false for every URL; it does not mean the URL is
+   * refused, as {@link #validate(String)} falls back to the address checks while no source is
+   * named.
+   *
    * @param url the URL about to be requested, may be null
    * @return true if the URL is an allowed source
    */
@@ -146,7 +155,8 @@ public final class UrlTargetValidator {
       allowedSourcesUrls = allowed;
       if (!allowed.isEmpty()) {
         LOG.info(
-            "{} names the sources the destination check is not applied to: {}",
+            "{} names the only sources the server may be pointed at, every other URL is"
+                + " rejected: {}",
             ALLOWED_SOURCES_URLS,
             allowed);
       }
@@ -247,16 +257,29 @@ public final class UrlTargetValidator {
   }
 
   /**
-   * Throws if the given URL may not be requested by the server, either because of its scheme or
-   * because its host resolves to an address the server may not be pointed at. Does nothing when the
-   * check is {@link #isCheckEnabled() turned off} or when the URL is one of the {@value
-   * #ALLOWED_SOURCES_URLS} sources.
+   * Throws if the given URL may not be requested by the server. Does nothing when the check is
+   * {@link #isCheckEnabled() turned off}.
+   *
+   * <p>What makes a URL allowed depends on whether {@value #ALLOWED_SOURCES_URLS} names any source.
+   * While it does, that list decides on its own: a URL on one of those hosts is accepted whatever
+   * it resolves to, and every other URL is refused here, without its host being resolved. While no
+   * source is named, the URL is judged by its scheme and by the address its host resolves to.
    *
    * @param url the URL about to be requested
    * @throws IOException if the URL is malformed or its target is not allowed
    */
   public static void validate(String url) throws IOException {
-    if (!isCheckEnabled() || isAllowedSource(url)) {
+    if (!isCheckEnabled()) {
+      return;
+    }
+
+    if (!allowedSourcesUrls().isEmpty()) {
+      // the deployment has named the sources it has to reach, so they are the only ones it reaches:
+      // a URL anywhere else is refused whatever it resolves to, rather than merely being checked
+      if (!isAllowedSource(url)) {
+        throw new IOException(
+            "URL is not one of the sources named in " + ALLOWED_SOURCES_URLS + ": " + url);
+      }
       return;
     }
 

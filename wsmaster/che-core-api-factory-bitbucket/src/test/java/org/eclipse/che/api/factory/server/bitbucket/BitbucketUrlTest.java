@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2025 Red Hat, Inc.
+ * Copyright (c) 2012-2026 Red Hat, Inc.
  * This program and the accompanying materials are made
  * available under the terms of the Eclipse Public License 2.0
  * which is available at https://www.eclipse.org/legal/epl-2.0/
@@ -97,8 +97,31 @@ public class BitbucketUrlTest {
 
   @Test
   public void shouldReturnRepositoryLocationBySSHUrl() {
+    bitbucketUrl = bitbucketURLParser.parse("git@ssh.bitbucket.org:eclipse/che", null);
+
+    assertEquals(bitbucketUrl.repositoryLocation(), "git@ssh.bitbucket.org:eclipse/che.git");
+  }
+
+  /**
+   * A URL on the old SSH host is answered on the new one: bitbucket.org is being browned out for
+   * SSH, so handing it back would reproduce a URL that is going to stop working. The two names are
+   * the same server and publish the same host keys, so the repository is reached either way.
+   */
+  @Test
+  public void shouldMoveAnOldSshHostOntoTheDedicatedOne() {
     bitbucketUrl = bitbucketURLParser.parse("git@bitbucket.org:eclipse/che", null);
 
-    assertEquals(bitbucketUrl.repositoryLocation(), "git@bitbucket.org:eclipse/che.git");
+    assertEquals(bitbucketUrl.repositoryLocation(), "git@ssh.bitbucket.org:eclipse/che.git");
+  }
+
+  /** The SSH host is not the API host, so it must not leak into the devfile or the API calls. */
+  @Test
+  public void shouldStillUseTheApiHostForAnSshUrl() {
+    bitbucketUrl = bitbucketURLParser.parse("git@ssh.bitbucket.org:eclipse/che", null);
+
+    assertEquals(bitbucketUrl.getHostName(), "https://bitbucket.org");
+    assertEquals(
+        bitbucketUrl.rawFileLocation("devfile.yaml"),
+        "https://bitbucket.org/eclipse/che/raw/HEAD/devfile.yaml");
   }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2025 Red Hat, Inc.
+ * Copyright (c) 2012-2026 Red Hat, Inc.
  * This program and the accompanying materials are made
  * available under the terms of the Eclipse Public License 2.0
  * which is available at https://www.eclipse.org/legal/epl-2.0/
@@ -39,8 +39,20 @@ public class BitbucketURLParser {
       Pattern.compile(
           "^https?://(?<username>[^/@]+)?@?bitbucket\\.org/(?<workspaceId>[^/]+)/(?<repoName>[^/]+)/?(\\.git)?(/(src|branch)/(?<branchName>[^/]+)/?)?$");
 
+  /**
+   * Regexp to find repository details in an SSH URL.
+   *
+   * <p>Bitbucket Cloud is moving SSH access from {@code bitbucket.org} to the dedicated {@code
+   * ssh.bitbucket.org} host, so both are accepted: the new host because it is what Bitbucket now
+   * hands out, the old one because it is what every URL saved before the move still says. Which of
+   * the two was given is not kept, as both are answered by the same server and the clone URL is
+   * built on the new host either way.
+   *
+   * @see <a href="https://developer.atlassian.com/cloud/bitbucket/changelog/#CHANGE-3162">Bitbucket
+   *     Cloud changelog, CHANGE-3162</a>
+   */
   protected static final Pattern BITBUCKET_SSH_PATTERN =
-      Pattern.compile("^git@bitbucket.org:(?<workspaceId>.*)/(?<repoName>.*)$");
+      Pattern.compile("^git@(ssh\\.)?bitbucket\\.org:(?<workspaceId>.*)/(?<repoName>.*)$");
 
   public boolean isValid(@NotNull String url) {
     return BITBUCKET_PATTERN.matcher(url).matches() || BITBUCKET_SSH_PATTERN.matcher(url).matches();

@@ -222,6 +222,10 @@
                     <groupId>io.netty</groupId>
                 </exclusion>
                 <exclusion>
+                    <artifactId>netty-resolver-dns</artifactId>
+                    <groupId>io.netty</groupId>
+                </exclusion>
+                <exclusion>
                     <artifactId>netty-buffer</artifactId>
                     <groupId>io.netty</groupId>
                 </exclusion>
@@ -231,6 +235,10 @@
                 </exclusion>
                 <exclusion>
                     <artifactId>netty-codec</artifactId>
+                    <groupId>io.netty</groupId>
+                </exclusion>
+                <exclusion>
+                    <artifactId>netty-codec-classes-quic</artifactId>
                     <groupId>io.netty</groupId>
                 </exclusion>
                 <exclusion>

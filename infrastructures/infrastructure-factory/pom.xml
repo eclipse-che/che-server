@@ -110,6 +110,10 @@
                     <groupId>io.netty</groupId>
                 </exclusion>
                 <exclusion>
+                    <artifactId>netty-codec-base</artifactId>
+                    <groupId>io.netty</groupId>
+                </exclusion>
+                <exclusion>
                     <artifactId>netty-codec-http</artifactId>
                     <groupId>io.netty</groupId>
                 </exclusion>

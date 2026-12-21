@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2023 Red Hat, Inc.
+ * Copyright (c) 2012-2026 Red Hat, Inc.
  * This program and the accompanying materials are made
  * available under the terms of the Eclipse Public License 2.0
  * which is available at https://www.eclipse.org/legal/epl-2.0/
@@ -31,6 +31,16 @@ public class BitbucketUrl extends DefaultFactoryUrl {
   private final String NAME = "bitbucket";
 
   private static final String HOSTNAME = "bitbucket.org";
+
+  /**
+   * Host serving Bitbucket Cloud over SSH. Bitbucket Cloud is moving SSH access here from {@value
+   * #HOSTNAME}, which it has begun to brown out, so every SSH clone URL is built on this host even
+   * when the URL the user gave named the old one. Both names are answered by the same server and
+   * publish the same host keys, so the switch costs an existing repository nothing. {@value
+   * #HOSTNAME} stays the host for the API, the raw file location and the web UI, which this one
+   * does not serve.
+   */
+  private static final String SSH_HOSTNAME = "ssh." + HOSTNAME;
 
   /** Username part of the bitbucket URL */
   private String username;
@@ -181,6 +191,6 @@ public class BitbucketUrl extends DefaultFactoryUrl {
           + repository
           + ".git";
     }
-    return String.format("git@%s:%s/%s.git", HOSTNAME, workspaceId, repository);
+    return String.format("git@%s:%s/%s.git", SSH_HOSTNAME, workspaceId, repository);
   }
 }

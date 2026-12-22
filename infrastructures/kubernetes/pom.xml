@@ -17,7 +17,7 @@
     <parent>
         <artifactId>che-infrastructures-parent</artifactId>
         <groupId>org.eclipse.che.infrastructure</groupId>
-        <version>7.126.0-SNAPSHOT</version>
+        <version>7.127.0-SNAPSHOT</version>
     </parent>
     <artifactId>infrastructure-kubernetes</artifactId>
     <name>Infrastructure :: Kubernetes</name>
@@ -222,6 +222,10 @@
                     <groupId>io.netty</groupId>
                 </exclusion>
                 <exclusion>
+                    <artifactId>netty-resolver-dns</artifactId>
+                    <groupId>io.netty</groupId>
+                </exclusion>
+                <exclusion>
                     <artifactId>netty-buffer</artifactId>
                     <groupId>io.netty</groupId>
                 </exclusion>
@@ -231,6 +235,10 @@
                 </exclusion>
                 <exclusion>
                     <artifactId>netty-codec</artifactId>
+                    <groupId>io.netty</groupId>
+                </exclusion>
+                <exclusion>
+                    <artifactId>netty-codec-classes-quic</artifactId>
                     <groupId>io.netty</groupId>
                 </exclusion>
                 <exclusion>

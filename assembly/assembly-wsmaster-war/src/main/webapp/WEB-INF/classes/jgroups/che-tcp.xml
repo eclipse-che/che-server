@@ -1,6 +1,6 @@
 <!--
 
-    Copyright (c) 2012-2021 Red Hat, Inc.
+    Copyright (c) 2012-2026 Red Hat, Inc.
     This program and the accompanying materials are made
     available under the terms of the Eclipse Public License 2.0
     which is available at https://www.eclipse.org/legal/epl-2.0/
@@ -13,14 +13,14 @@
 -->
 <config xmlns="urn:org:jgroups"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-  xsi:schemaLocation="urn:org:jgroups http://www.jgroups.org/schema/JGroups-3.1.xsd">
+  xsi:schemaLocation="urn:org:jgroups http://www.jgroups.org/schema/jgroups.xsd">
   <TCP
     bind_addr="match-interface:eth0"
     bind_port="${TCP_PORT:7800}"
     recv_buf_size="5M"
     send_buf_size="1M"
-    max_bundle_size="64K"
-    enable_diagnostics="true"
+    bundler.max_size="64K"
+    diag.enabled="true"
     log_discard_msgs="false"
     thread_naming_pattern="cl"
 
@@ -38,17 +38,18 @@
   <MERGE3 min_interval="10000"
     max_interval="30000"/>
   <FD_SOCK/>
-  <FD timeout="3000" max_tries="3"/>
+  <!-- JGroups 5 removed FD; FD_ALL3 is its heartbeat-based successor. -->
+  <FD_ALL3 interval="3000" timeout="9000"/>
   <VERIFY_SUSPECT timeout="1500"/>
   <BARRIER/>
   <pbcast.NAKACK2 use_mcast_xmit="false"
     discard_delivered_msgs="true"/>
-  <pbcast.STABLE stability_delay="1000" desired_avg_gossip="50000"
+  <!-- JGroups 5 removed STABLE.stability_delay -->
+  <pbcast.STABLE desired_avg_gossip="50000"
     max_bytes="4M"/>
   <pbcast.GMS print_local_addr="true" join_timeout="3000" />
   <MFC max_credits="2M"
     min_threshold="0.4"/>
   <FRAG2 frag_size="60K"/>
   <pbcast.STATE_TRANSFER/>
-  <CENTRAL_LOCK />
 </config>

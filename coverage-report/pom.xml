@@ -296,11 +296,6 @@
         </dependency>
         <dependency>
             <groupId>org.eclipse.che.infrastructure</groupId>
-            <artifactId>infrastructure-distributed</artifactId>
-            <version>${project.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.eclipse.che.infrastructure</groupId>
             <artifactId>infrastructure-factory</artifactId>
             <version>${project.version}</version>
         </dependency>

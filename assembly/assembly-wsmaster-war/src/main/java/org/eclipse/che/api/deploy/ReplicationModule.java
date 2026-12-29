@@ -15,6 +15,7 @@ import com.google.inject.AbstractModule;
 import com.google.inject.name.Names;
 import java.util.Map;
 import org.eclipse.che.api.core.notification.RemoteSubscriptionStorage;
+import org.eclipse.che.api.workspace.server.DefaultWorkspaceLockService;
 import org.eclipse.che.api.workspace.server.WorkspaceLockService;
 import org.eclipse.che.api.workspace.server.WorkspaceStatusCache;
 import org.eclipse.che.multiuser.api.distributed.WorkspaceStopPropagator;
@@ -46,8 +47,11 @@ public class ReplicationModule extends AbstractModule {
 
     bind(RemoteSubscriptionStorage.class).to(DistributedRemoteSubscriptionStorage.class);
 
-    bind(WorkspaceLockService.class)
-        .to(org.eclipse.che.multiuser.api.distributed.lock.JGroupsWorkspaceLockService.class);
+    // JGroups dropped its LockService (CENTRAL_LOCK) in 5.4, so there is no cluster-wide lock to
+    // delegate to any more. Nothing injects WorkspaceLockService today, so the striped in-JVM
+    // implementation is equivalent in practice; a consumer that needs cross-pod mutual exclusion
+    // would have to introduce a different lock provider.
+    bind(WorkspaceLockService.class).to(DefaultWorkspaceLockService.class);
     bind(WorkspaceStatusCache.class)
         .to(org.eclipse.che.multiuser.api.distributed.cache.JGroupsWorkspaceStatusCache.class);
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2023 Red Hat, Inc.
+ * Copyright (c) 2012-2026 Red Hat, Inc.
  * This program and the accompanying materials are made
  * available under the terms of the Eclipse Public License 2.0
  * which is available at https://www.eclipse.org/legal/epl-2.0/
@@ -35,6 +35,8 @@ import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.MixedOperation;
 import io.fabric8.kubernetes.client.dsl.NonNamespaceOperation;
 import io.fabric8.kubernetes.client.dsl.Resource;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.fabric8.openshift.api.model.Project;
 import io.fabric8.openshift.api.model.ProjectBuilder;
 import io.fabric8.openshift.api.model.ProjectRequest;
@@ -346,16 +348,14 @@ public class OpenShiftProjectTest {
             PROJECT_NAME,
             WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    doReturn(cheKubeClient).when(cheClientFactory).create();
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, PROJECT_NAME);
 
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    ArgumentCaptor<Namespace> namespaceArgumentCaptor = ArgumentCaptor.forClass(Namespace.class);
-    doAnswer(a -> a.getArgument(0))
-        .when(nonNamespaceOperation)
-        .createOrReplace(namespaceArgumentCaptor.capture());
+    ArgumentCaptor<PatchContext> patchContextCaptor = ArgumentCaptor.forClass(PatchContext.class);
+    ArgumentCaptor<Namespace> patchCaptor = ArgumentCaptor.forClass(Namespace.class);
+    doAnswer(a -> a.getArgument(1))
+        .when(cheNamespaceResource)
+        .patch(patchContextCaptor.capture(), patchCaptor.capture());
 
     Map<String, String> labels = Map.of("label.with.this", "yes", "and.this", "of courese");
 
@@ -363,10 +363,12 @@ public class OpenShiftProjectTest {
     openShiftProject.prepare(true, true, labels, Map.of());
 
     // then
-    Namespace updatedNamespace = namespaceArgumentCaptor.getValue();
-    assertTrue(
-        updatedNamespace.getMetadata().getLabels().entrySet().containsAll(labels.entrySet()));
-    assertEquals(updatedNamespace.getMetadata().getName(), PROJECT_NAME);
+    assertEquals(patchContextCaptor.getValue().getPatchType(), PatchType.STRATEGIC_MERGE);
+    Namespace patch = patchCaptor.getValue();
+    assertEquals(patch.getMetadata().getName(), PROJECT_NAME);
+    // only the labels che manages are sent, so that the patch can't remove anybody else's
+    assertEquals(patch.getMetadata().getLabels(), labels);
+    verify(cheNamespaces, never()).resource(any(Namespace.class));
   }
 
   @Test
@@ -386,23 +388,16 @@ public class OpenShiftProjectTest {
             PROJECT_NAME,
             WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    lenient().doReturn(cheKubeClient).when(cheClientFactory).create();
-
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    lenient().doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    lenient()
-        .doAnswer(a -> a.getArgument(0))
-        .when(nonNamespaceOperation)
-        .createOrReplace(any(Namespace.class));
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, PROJECT_NAME);
 
     // when
     openShiftProject.prepare(true, true, labels, Map.of());
 
     // then
     assertTrue(namespace.getMetadata().getLabels().entrySet().containsAll(labels.entrySet()));
-    verify(nonNamespaceOperation, never()).createOrReplace(any());
+    verify(cheNamespaceResource, never()).patch(any(PatchContext.class), any(Namespace.class));
+    verify(cheNamespaces, never()).resource(any(Namespace.class));
   }
 
   @Test
@@ -419,16 +414,14 @@ public class OpenShiftProjectTest {
             PROJECT_NAME,
             WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    doReturn(cheKubeClient).when(cheClientFactory).create();
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, PROJECT_NAME);
 
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    ArgumentCaptor<Namespace> namespaceArgumentCaptor = ArgumentCaptor.forClass(Namespace.class);
-    doAnswer(a -> a.getArgument(0))
-        .when(nonNamespaceOperation)
-        .createOrReplace(namespaceArgumentCaptor.capture());
+    ArgumentCaptor<PatchContext> patchContextCaptor = ArgumentCaptor.forClass(PatchContext.class);
+    ArgumentCaptor<Namespace> patchCaptor = ArgumentCaptor.forClass(Namespace.class);
+    doAnswer(a -> a.getArgument(1))
+        .when(cheNamespaceResource)
+        .patch(patchContextCaptor.capture(), patchCaptor.capture());
 
     Map<String, String> annotations =
         Map.of("annotation.with.this", "yes", "and.this", "of courese");
@@ -437,14 +430,12 @@ public class OpenShiftProjectTest {
     openShiftProject.prepare(true, true, Map.of(), annotations);
 
     // then
-    Namespace updatedNamespace = namespaceArgumentCaptor.getValue();
-    assertTrue(
-        updatedNamespace
-            .getMetadata()
-            .getAnnotations()
-            .entrySet()
-            .containsAll(annotations.entrySet()));
-    assertEquals(updatedNamespace.getMetadata().getName(), PROJECT_NAME);
+    assertEquals(patchContextCaptor.getValue().getPatchType(), PatchType.STRATEGIC_MERGE);
+    Namespace patch = patchCaptor.getValue();
+    assertEquals(patch.getMetadata().getName(), PROJECT_NAME);
+    // only the annotations che manages are sent, so that the patch can't remove anybody else's
+    assertEquals(patch.getMetadata().getAnnotations(), annotations);
+    verify(cheNamespaces, never()).resource(any(Namespace.class));
   }
 
   @Test
@@ -489,26 +480,34 @@ public class OpenShiftProjectTest {
             PROJECT_NAME,
             WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    lenient().doReturn(cheKubeClient).when(cheClientFactory).create();
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, PROJECT_NAME);
+    doThrow(new KubernetesClientException("No permissions.", 403, new Status()))
+        .when(cheNamespaceResource)
+        .patch(any(PatchContext.class), any(Namespace.class));
+    doReturn(
+            new NamespaceBuilder()
+                .withNewMetadata()
+                .withName(PROJECT_NAME)
+                .withResourceVersion("42")
+                .endMetadata()
+                .build())
+        .when(cheNamespaceResource)
+        .get();
 
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    lenient().doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    ArgumentCaptor<Namespace> namespaceArgumentCaptor = ArgumentCaptor.forClass(Namespace.class);
-    lenient()
-        .doThrow(new KubernetesClientException("No permissions.", 403, new Status()))
-        .when(nonNamespaceOperation)
-        .createOrReplace(namespaceArgumentCaptor.capture());
+    Resource updatedResource = mock(Resource.class);
+    doReturn(updatedResource).when(cheNamespaces).resource(any(Namespace.class));
+    doThrow(new KubernetesClientException("No permissions.", 403, new Status()))
+        .when(updatedResource)
+        .update();
 
     // when
     openShiftProject.prepare(true, true, labels, Map.of());
 
     // then
-    Namespace updatedNamespace = namespaceArgumentCaptor.getValue();
-    assertTrue(
-        updatedNamespace.getMetadata().getLabels().entrySet().containsAll(labels.entrySet()));
-    assertEquals(updatedNamespace.getMetadata().getName(), PROJECT_NAME);
+    verify(cheNamespaceResource).patch(any(PatchContext.class), any(Namespace.class));
+    verify(updatedResource).update();
+    // and no exception is thrown
   }
 
   @Test(expectedExceptions = InfrastructureException.class)
@@ -527,22 +526,30 @@ public class OpenShiftProjectTest {
             PROJECT_NAME,
             WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    lenient().doReturn(cheKubeClient).when(cheClientFactory).create();
-
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    lenient().doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    lenient()
-        .doThrow(new KubernetesClientException("Some other error", 500, new Status()))
-        .when(nonNamespaceOperation)
-        .createOrReplace(any(Namespace.class));
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, PROJECT_NAME);
+    doThrow(new KubernetesClientException("Some other error", 500, new Status()))
+        .when(cheNamespaceResource)
+        .patch(any(PatchContext.class), any(Namespace.class));
 
     // when
     openShiftProject.prepare(true, true, labels, Map.of());
+  }
 
-    // then
-    verify(nonNamespaceOperation).createOrReplace(namespace);
+  private NonNamespaceOperation prepareCheSaNamespaces() throws InfrastructureException {
+    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
+    lenient().doReturn(cheKubeClient).when(cheClientFactory).create();
+
+    NonNamespaceOperation cheNamespaces = mock(NonNamespaceOperation.class);
+    lenient().doReturn(cheNamespaces).when(cheKubeClient).namespaces();
+    return cheNamespaces;
+  }
+
+  private Resource prepareCheSaNamespaceResource(
+      NonNamespaceOperation cheNamespaces, String namespaceName) {
+    Resource resource = mock(Resource.class);
+    lenient().doReturn(resource).when(cheNamespaces).withName(namespaceName);
+    return resource;
   }
 
   private Resource prepareProjectResource(String projectName) {

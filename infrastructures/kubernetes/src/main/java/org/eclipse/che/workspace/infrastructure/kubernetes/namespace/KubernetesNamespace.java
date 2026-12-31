@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2025 Red Hat, Inc.
+ * Copyright (c) 2012-2026 Red Hat, Inc.
  * This program and the accompanying materials are made
  * available under the terms of the Eclipse Public License 2.0
  * which is available at https://www.eclipse.org/legal/epl-2.0/
@@ -11,6 +11,7 @@
  */
 package org.eclipse.che.workspace.infrastructure.kubernetes.namespace;
 
+import static com.google.common.base.Strings.emptyToNull;
 import static io.fabric8.kubernetes.api.model.DeletionPropagation.BACKGROUND;
 import static java.lang.String.format;
 
@@ -23,6 +24,7 @@ import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.Secret;
 import io.fabric8.kubernetes.api.model.Service;
 import io.fabric8.kubernetes.api.model.ServiceAccount;
+import io.fabric8.kubernetes.api.model.Status;
 import io.fabric8.kubernetes.api.model.networking.v1.Ingress;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
@@ -30,7 +32,8 @@ import io.fabric8.kubernetes.client.Watch;
 import io.fabric8.kubernetes.client.Watcher;
 import io.fabric8.kubernetes.client.WatcherException;
 import io.fabric8.kubernetes.client.dsl.Resource;
-import java.util.HashMap;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -64,6 +67,12 @@ public class KubernetesNamespace {
    * https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/
    */
   private static final String DEFAULT_SERVICE_ACCOUNT_NAME = "default";
+
+  /**
+   * How many times to read the namespace and write its metadata back when the write keeps
+   * conflicting with concurrent writes of somebody else.
+   */
+  private static final int METADATA_UPDATE_ATTEMPTS = 3;
 
   protected static final String MANAGED_NAMESPACE_LABEL = "che-managed";
 
@@ -124,13 +133,11 @@ public class KubernetesNamespace {
    *
    * <p>Preparing includes creating if needed and waiting for default service account.
    *
-   * <p>The method will try to label the namespace with provided `labels`. It does not matter if the
-   * namespace already exists or we create new one. If update labels operation fail due to lack of
-   * permission, we do not fail completely.
-   *
-   * <p>The method will try to annotate the namespace with provided `annotations`. It does not
-   * matter if the namespace already exists or we create new one. If update annotations operation
-   * fail due to lack of permission, we do not fail completely.
+   * <p>The method will try to label the namespace with provided `labels` and to annotate it with
+   * provided `annotations`. It does not matter if the namespace already exists or we create new
+   * one. Only the keys given here are written, the rest of the namespace metadata is left as it is.
+   * If the API server refuses the write with 403, we log what it answered and do not fail
+   * completely.
    *
    * @param canCreate defines what to do when the namespace is not found. The namespace is created
    *     when {@code true}, otherwise an exception is thrown.
@@ -156,107 +163,253 @@ public class KubernetesNamespace {
   }
 
   /**
-   * Applies given `ensureLabels` into given `namespace` and update the `namespace` in the
+   * Applies given `ensureLabels` into given `namespace` and updates the `namespace` in the
    * Kubernetes.
    *
-   * <p>If we do not have permissions to do so (code=403), this method does not throw any exception.
+   * <p>Only the given labels are sent to the API server, labels set by anybody else are left
+   * untouched. See {@link #ensureMetadata(Namespace, MetadataKind, Map)} for the details.
+   *
+   * <p>If the API server refuses the write with 403, this method does not throw any exception, it
+   * only logs what the API server answered.
    *
    * @param namespace namespace to label
    * @param ensureLabels these labels should be applied on given `namespace`
-   * @throws InfrastructureException if something goes wrong with update, except lack of permissions
+   * @throws InfrastructureException if something goes wrong with the write, except a refusal with
+   *     403
    */
   protected void label(Namespace namespace, Map<String, String> ensureLabels)
       throws InfrastructureException {
-    if (ensureLabels.isEmpty()) {
+    ensureMetadata(namespace, MetadataKind.LABELS, ensureLabels);
+  }
+
+  /**
+   * Applies given `ensureAnnotations` into given `namespace` and updates the `namespace` in the
+   * Kubernetes.
+   *
+   * <p>Only the given annotations are sent to the API server, annotations set by anybody else are
+   * left untouched. See {@link #ensureMetadata(Namespace, MetadataKind, Map)} for the details.
+   *
+   * <p>If the API server refuses the write with 403, this method does not throw any exception, it
+   * only logs what the API server answered.
+   *
+   * @param namespace namespace to annotate
+   * @param ensureAnnotations these annotations should be applied on given `namespace`
+   * @throws InfrastructureException if something goes wrong with the write, except a refusal with
+   *     403
+   */
+  protected void annotate(Namespace namespace, Map<String, String> ensureAnnotations)
+      throws InfrastructureException {
+    ensureMetadata(namespace, MetadataKind.ANNOTATIONS, ensureAnnotations);
+  }
+
+  /**
+   * Makes sure that the given `entries` are present in the labels or in the annotations of the
+   * given `namespace`.
+   *
+   * <p>The entries are written with a strategic merge patch, so that only the keys Che manages are
+   * sent to the API server. Keys set by anybody else - other controllers, admission-time labelers,
+   * policy engines, the cluster administrator - are not part of the request and so can't be removed
+   * by it. A merge patch also carries no resource version, so it can't conflict with a concurrent
+   * write.
+   *
+   * <p>Not every cluster allows the `che` service account to `patch` the namespaces: a cluster role
+   * prepared by an older Che operator only grants `get`, `list`, `create` and `update`. When the
+   * patch is refused, this falls back to a read-modify-write update that re-reads the namespace
+   * right before writing it and, on a 409 conflict, reads it again and re-applies only its own
+   * entries. Unlike a forced replace, such an update never drops the fields it did not set.
+   *
+   * @param namespace namespace to write the metadata of
+   * @param kind whether the entries are labels or annotations
+   * @param entries the entries that should be present in the namespace metadata
+   * @throws InfrastructureException if the write fails with anything but a 403
+   */
+  private void ensureMetadata(Namespace namespace, MetadataKind kind, Map<String, String> entries)
+      throws InfrastructureException {
+    if (entries.isEmpty()) {
       return;
     }
-    Map<String, String> currentLabels = namespace.getMetadata().getLabels();
-    Map<String, String> newLabels =
-        currentLabels != null ? new HashMap<>(currentLabels) : new HashMap<>();
 
-    if (newLabels.entrySet().containsAll(ensureLabels.entrySet())) {
+    String namespaceName = namespace.getMetadata().getName();
+    if (containsAll(kind.currentEntries(namespace), entries)) {
       LOG.debug(
-          "Nothing to do, namespace [{}] already has all required labels.",
-          namespace.getMetadata().getName());
+          "Nothing to do, namespace [{}] already has all required {}.", namespaceName, kind.plural);
       return;
+    }
+
+    KubernetesClient client = cheSAClientFactory.create();
+
+    KubernetesClientException patchFailure;
+    try {
+      client
+          .namespaces()
+          .withName(namespaceName)
+          .patch(
+              PatchContext.of(PatchType.STRATEGIC_MERGE),
+              kind.merge(
+                  new NamespaceBuilder()
+                      .withNewMetadata()
+                      .withName(namespaceName)
+                      .endMetadata()
+                      .build(),
+                  entries));
+      return;
+    } catch (KubernetesClientException kce) {
+      if (kce.getCode() != 403) {
+        throw new InfrastructureException(failureMessage(kind, namespaceName, kce), kce);
+      }
+      patchFailure = kce;
+      LOG.debug(
+          "The API server refused to patch the namespace '{}' with [{}]. Falling back to an update.",
+          namespaceName,
+          describe(patchFailure));
     }
 
     try {
-      // update the namespace with new labels
-      cheSAClientFactory
-          .create()
-          .namespaces()
-          .createOrReplace(
-              new NamespaceBuilder(namespace)
-                  .editMetadata()
-                  .addToLabels(ensureLabels)
-                  .endMetadata()
-                  .build());
+      updateMetadata(client, namespaceName, kind, entries);
     } catch (KubernetesClientException kce) {
       if (kce.getCode() == 403) {
         LOG.warn(
-            "Can't label the namespace due to lack of permissions. Grant cluster-wide permissions "
-                + "to `get` and `update` the `namespaces` to the `che` service account "
-                + "(Che operator might have already prepared a cluster role called "
-                + "`che-namespace-editor` for this, depending on its configuration). "
-                + "Alternatively, consider disabling the feature by setting "
-                + "`che.infra.kubernetes.namepsace.label` to `false`.");
+            "Can't {} the namespace '{}'. The API server refused the patch with [{}] and the "
+                + "update with [{}]. If that is a permissions problem, grant cluster-wide "
+                + "permissions to `get`, `patch` and `update` the `namespaces` to the `che` "
+                + "service account (Che operator might have already prepared a cluster role "
+                + "called `che-namespace-editor` for this, depending on its configuration). If an "
+                + "admission webhook or an admission policy refused the request, the message "
+                + "above is the one it returned and granting permissions won't help. "
+                + "Alternatively, consider disabling the feature by setting `{}` to `false`.",
+            kind.operation,
+            namespaceName,
+            describe(patchFailure),
+            describe(kce),
+            kind.disablingProperty);
         return;
       }
-      throw new InfrastructureException(kce);
+      throw new InfrastructureException(failureMessage(kind, namespaceName, kce), kce);
     }
   }
 
   /**
-   * Applies given `ensureAnnotations` into given `namespace` and update the `namespace` in the
-   * Kubernetes.
+   * Adds the given `entries` to the metadata of the namespace with a plain update of a freshly read
+   * namespace, retrying on a 409 conflict.
    *
-   * <p>If we do not have permissions to do so (code=403), this method does not throw any exception.
-   *
-   * @param namespace namespace to annotate
-   * @param ensureAnnotations these annotations should be applied on given `namespace`
-   * @throws InfrastructureException if something goes wrong with update, except lack of permissions
+   * <p>The namespace is re-read on every attempt, so that the object sent back to the API server
+   * carries everything anybody else has set on it in the meantime, and it is sent with the resource
+   * version it was read with, so that the API server rejects it instead of overwriting a concurrent
+   * write.
    */
-  protected void annotate(Namespace namespace, Map<String, String> ensureAnnotations)
-      throws InfrastructureException {
-    if (ensureAnnotations.isEmpty()) {
-      return;
-    }
-    Map<String, String> currentAnnotations = namespace.getMetadata().getAnnotations();
-    Map<String, String> newAnnotations =
-        currentAnnotations != null ? new HashMap<>(currentAnnotations) : new HashMap<>();
-
-    if (newAnnotations.entrySet().containsAll(ensureAnnotations.entrySet())) {
-      LOG.debug(
-          "Nothing to do, namespace [{}] already has all required annotations.",
-          namespace.getMetadata().getName());
-      return;
-    }
-
-    try {
-      // update the namespace with new annotations
-      cheSAClientFactory
-          .create()
-          .namespaces()
-          .createOrReplace(
-              new NamespaceBuilder(namespace)
-                  .editMetadata()
-                  .addToAnnotations(ensureAnnotations)
-                  .endMetadata()
-                  .build());
-    } catch (KubernetesClientException kce) {
-      if (kce.getCode() == 403) {
-        LOG.warn(
-            "Can't annotate the namespace due to lack of permissions. Grant cluster-wide permissions "
-                + "to `get` and `update` the `namespaces` to the `che` service account "
-                + "(Che operator might have already prepared a cluster role called "
-                + "`che-namespace-editor` for this, depending on its configuration). "
-                + "Alternatively, consider disabling the feature by setting "
-                + "`che.infra.kubernetes.namepsace.annotate` to `false`.");
+  private void updateMetadata(
+      KubernetesClient client, String namespaceName, MetadataKind kind, Map<String, String> entries)
+      throws KubernetesClientException {
+    KubernetesClientException conflict = null;
+    for (int attempt = 1; attempt <= METADATA_UPDATE_ATTEMPTS; attempt++) {
+      Namespace current = client.namespaces().withName(namespaceName).get();
+      if (current == null) {
+        throw new KubernetesClientException(
+            format("The namespace '%s' was not found.", namespaceName), 404, null);
+      }
+      if (containsAll(kind.currentEntries(current), entries)) {
+        // somebody has written them in the meantime
         return;
       }
-      throw new InfrastructureException(kce);
+
+      try {
+        client.namespaces().resource(kind.merge(current, entries)).update();
+        return;
+      } catch (KubernetesClientException kce) {
+        if (kce.getCode() != 409) {
+          throw kce;
+        }
+        // the namespace was changed by somebody else since we read it, read it again and
+        // re-apply our entries on top of the new state
+        conflict = kce;
+        LOG.debug(
+            "Update of the {} of the namespace '{}' conflicted with a concurrent write "
+                + "(attempt {} of {}).",
+            kind.plural,
+            namespaceName,
+            attempt,
+            METADATA_UPDATE_ATTEMPTS);
+      }
     }
+    throw conflict;
+  }
+
+  private static String failureMessage(
+      MetadataKind kind, String namespaceName, KubernetesClientException kce) {
+    return format(
+        "Failed to %s the namespace '%s'. The API server refused the request with [%s].",
+        kind.operation, namespaceName, describe(kce));
+  }
+
+  /** Renders what the API server answered: the status code, the reason and the message. */
+  private static String describe(KubernetesClientException kce) {
+    Status status = kce.getStatus();
+    String reason = status != null ? emptyToNull(status.getReason()) : null;
+    String message = status != null ? emptyToNull(status.getMessage()) : null;
+    return format(
+        "HTTP %d, %s: %s",
+        kce.getCode(),
+        reason != null ? reason : "no reason reported",
+        message != null ? message : kce.getMessage());
+  }
+
+  private static boolean containsAll(Map<String, String> current, Map<String, String> entries) {
+    return current != null && current.entrySet().containsAll(entries.entrySet());
+  }
+
+  /** The kinds of the namespace metadata that Che writes. */
+  private enum MetadataKind {
+    LABELS("label", "labels", "che.infra.kubernetes.namespace.label") {
+      @Override
+      Map<String, String> currentEntries(Namespace namespace) {
+        return namespace.getMetadata().getLabels();
+      }
+
+      @Override
+      Namespace merge(Namespace namespace, Map<String, String> entries) {
+        return new NamespaceBuilder(namespace)
+            .editOrNewMetadata()
+            .addToLabels(entries)
+            .endMetadata()
+            .build();
+      }
+    },
+    ANNOTATIONS("annotate", "annotations", "che.infra.kubernetes.namespace.annotate") {
+      @Override
+      Map<String, String> currentEntries(Namespace namespace) {
+        return namespace.getMetadata().getAnnotations();
+      }
+
+      @Override
+      Namespace merge(Namespace namespace, Map<String, String> entries) {
+        return new NamespaceBuilder(namespace)
+            .editOrNewMetadata()
+            .addToAnnotations(entries)
+            .endMetadata()
+            .build();
+      }
+    };
+
+    /** The verb to use when telling the admin what Che was trying to do. */
+    private final String operation;
+
+    /** The name of the metadata field, as it is called in the API. */
+    private final String plural;
+
+    /** The Che property that switches this off. */
+    private final String disablingProperty;
+
+    MetadataKind(String operation, String plural, String disablingProperty) {
+      this.operation = operation;
+      this.plural = plural;
+      this.disablingProperty = disablingProperty;
+    }
+
+    /** Returns the entries of this kind that the given namespace currently has, may be null. */
+    abstract Map<String, String> currentEntries(Namespace namespace);
+
+    /** Returns a copy of the given namespace with the given entries added to its metadata. */
+    abstract Namespace merge(Namespace namespace, Map<String, String> entries);
   }
 
   /**

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012-2023 Red Hat, Inc.
+ * Copyright (c) 2012-2026 Red Hat, Inc.
  * This program and the accompanying materials are made
  * available under the terms of the Eclipse Public License 2.0
  * which is available at https://www.eclipse.org/legal/epl-2.0/
@@ -22,10 +22,12 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import io.fabric8.kubernetes.api.model.Namespace;
@@ -41,6 +43,8 @@ import io.fabric8.kubernetes.client.WatcherException;
 import io.fabric8.kubernetes.client.dsl.MixedOperation;
 import io.fabric8.kubernetes.client.dsl.NonNamespaceOperation;
 import io.fabric8.kubernetes.client.dsl.Resource;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import org.eclipse.che.api.workspace.server.spi.InfrastructureException;
@@ -315,16 +319,14 @@ public class KubernetesNamespaceTest {
     KubernetesNamespace kubernetesNamespace =
         new KubernetesNamespace(cheClientFactory, executor, NAMESPACE, WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    doReturn(cheKubeClient).when(cheClientFactory).create();
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, NAMESPACE);
 
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    ArgumentCaptor<Namespace> namespaceArgumentCaptor = ArgumentCaptor.forClass(Namespace.class);
-    doAnswer(a -> a.getArgument(0))
-        .when(nonNamespaceOperation)
-        .createOrReplace(namespaceArgumentCaptor.capture());
+    ArgumentCaptor<PatchContext> patchContextCaptor = ArgumentCaptor.forClass(PatchContext.class);
+    ArgumentCaptor<Namespace> patchCaptor = ArgumentCaptor.forClass(Namespace.class);
+    doAnswer(a -> a.getArgument(1))
+        .when(cheNamespaceResource)
+        .patch(patchContextCaptor.capture(), patchCaptor.capture());
 
     Map<String, String> labels = Map.of("label.with.this", "yes", "and.this", "of courese");
 
@@ -332,10 +334,15 @@ public class KubernetesNamespaceTest {
     kubernetesNamespace.prepare(true, labels, emptyMap());
 
     // then
-    Namespace updatedNamespace = namespaceArgumentCaptor.getValue();
-    assertTrue(
-        updatedNamespace.getMetadata().getLabels().entrySet().containsAll(labels.entrySet()));
-    assertEquals(updatedNamespace.getMetadata().getName(), NAMESPACE);
+    assertEquals(patchContextCaptor.getValue().getPatchType(), PatchType.STRATEGIC_MERGE);
+    Namespace patch = patchCaptor.getValue();
+    assertEquals(patch.getMetadata().getName(), NAMESPACE);
+    // only the labels che manages are sent, so that the patch can't remove anybody else's
+    assertEquals(patch.getMetadata().getLabels(), labels);
+    assertTrue(isNullOrEmpty(patch.getMetadata().getAnnotations()));
+    // a merge patch carries no resource version, so it can't conflict with a concurrent write
+    assertNull(patch.getMetadata().getResourceVersion());
+    verify(cheNamespaces, never()).resource(any(Namespace.class));
   }
 
   @Test
@@ -348,23 +355,16 @@ public class KubernetesNamespaceTest {
     KubernetesNamespace kubernetesNamespace =
         new KubernetesNamespace(cheClientFactory, executor, NAMESPACE, WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    lenient().doReturn(cheKubeClient).when(cheClientFactory).create();
-
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    lenient().doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    lenient()
-        .doAnswer(a -> a.getArgument(0))
-        .when(nonNamespaceOperation)
-        .createOrReplace(any(Namespace.class));
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, NAMESPACE);
 
     // when
     kubernetesNamespace.prepare(true, labels, emptyMap());
 
     // then
     assertTrue(namespace.getMetadata().getLabels().entrySet().containsAll(labels.entrySet()));
-    verify(nonNamespaceOperation, never()).createOrReplace(any());
+    verify(cheNamespaceResource, never()).patch(any(PatchContext.class), any(Namespace.class));
+    verify(cheNamespaces, never()).resource(any(Namespace.class));
   }
 
   @Test
@@ -376,16 +376,8 @@ public class KubernetesNamespaceTest {
     KubernetesNamespace kubernetesNamespace =
         new KubernetesNamespace(cheClientFactory, executor, NAMESPACE, WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    lenient().doReturn(cheKubeClient).when(cheClientFactory).create();
-
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    lenient().doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    lenient()
-        .doAnswer(a -> a.getArgument(0))
-        .when(nonNamespaceOperation)
-        .createOrReplace(any(Namespace.class));
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, NAMESPACE);
 
     // when
     kubernetesNamespace.prepare(true, emptyMap(), emptyMap());
@@ -393,25 +385,25 @@ public class KubernetesNamespaceTest {
     // then
     assertTrue(
         namespace.getMetadata().getLabels().entrySet().containsAll(existingLabels.entrySet()));
-    verify(nonNamespaceOperation, never()).createOrReplace(any());
+    verify(cheNamespaceResource, never()).patch(any(PatchContext.class), any(Namespace.class));
+    verify(cheNamespaces, never()).resource(any(Namespace.class));
   }
 
+  @Test
   public void testAnnotateNamespace() throws InfrastructureException {
     // given
     prepareNamespace(NAMESPACE);
     KubernetesNamespace kubernetesNamespace =
         new KubernetesNamespace(cheClientFactory, executor, NAMESPACE, WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    doReturn(cheKubeClient).when(cheClientFactory).create();
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, NAMESPACE);
 
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    ArgumentCaptor<Namespace> namespaceArgumentCaptor = ArgumentCaptor.forClass(Namespace.class);
-    doAnswer(a -> a.getArgument(0))
-        .when(nonNamespaceOperation)
-        .createOrReplace(namespaceArgumentCaptor.capture());
+    ArgumentCaptor<PatchContext> patchContextCaptor = ArgumentCaptor.forClass(PatchContext.class);
+    ArgumentCaptor<Namespace> patchCaptor = ArgumentCaptor.forClass(Namespace.class);
+    doAnswer(a -> a.getArgument(1))
+        .when(cheNamespaceResource)
+        .patch(patchContextCaptor.capture(), patchCaptor.capture());
 
     Map<String, String> annotations = Map.of("annotate.with.this", "yes", "and.this", "of courese");
 
@@ -419,14 +411,14 @@ public class KubernetesNamespaceTest {
     kubernetesNamespace.prepare(true, emptyMap(), annotations);
 
     // then
-    Namespace updatedNamespace = namespaceArgumentCaptor.getValue();
-    assertTrue(
-        updatedNamespace
-            .getMetadata()
-            .getAnnotations()
-            .entrySet()
-            .containsAll(annotations.entrySet()));
-    assertEquals(updatedNamespace.getMetadata().getName(), NAMESPACE);
+    assertEquals(patchContextCaptor.getValue().getPatchType(), PatchType.STRATEGIC_MERGE);
+    Namespace patch = patchCaptor.getValue();
+    assertEquals(patch.getMetadata().getName(), NAMESPACE);
+    // only the annotations che manages are sent, so that the patch can't remove anybody else's
+    assertEquals(patch.getMetadata().getAnnotations(), annotations);
+    assertTrue(isNullOrEmpty(patch.getMetadata().getLabels()));
+    // a merge patch carries no resource version, so it can't conflict with a concurrent write
+    assertNull(patch.getMetadata().getResourceVersion());
   }
 
   @Test
@@ -471,6 +463,84 @@ public class KubernetesNamespaceTest {
   }
 
   @Test
+  public void testFallBackToUpdateWhenPatchingIsForbidden() throws InfrastructureException {
+    // given
+    Map<String, String> labels = Map.of("label.with.this", "yes");
+
+    prepareNamespace(NAMESPACE);
+    KubernetesNamespace kubernetesNamespace =
+        new KubernetesNamespace(cheClientFactory, executor, NAMESPACE, WORKSPACE_ID);
+
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, NAMESPACE);
+    doThrow(new KubernetesClientException("cannot patch", 403, new Status()))
+        .when(cheNamespaceResource)
+        .patch(any(PatchContext.class), any(Namespace.class));
+    // the namespace carries a label set by somebody else after che has read it
+    doReturn(namespaceWith("foreign.controller/label", "set-by-somebody-else", "42"))
+        .when(cheNamespaceResource)
+        .get();
+
+    ArgumentCaptor<Namespace> updateCaptor = ArgumentCaptor.forClass(Namespace.class);
+    Resource updatedResource = mock(Resource.class);
+    doReturn(updatedResource).when(cheNamespaces).resource(updateCaptor.capture());
+    doAnswer(a -> updateCaptor.getValue()).when(updatedResource).update();
+
+    // when
+    kubernetesNamespace.prepare(true, labels, emptyMap());
+
+    // then
+    Namespace updated = updateCaptor.getValue();
+    assertTrue(updated.getMetadata().getLabels().entrySet().containsAll(labels.entrySet()));
+    // the update is built from the namespace as it is now, so it can't remove the foreign label
+    assertEquals(
+        updated.getMetadata().getLabels().get("foreign.controller/label"), "set-by-somebody-else");
+    // and it is sent with the resource version it was read with, so it can't overwrite a
+    // concurrent write either
+    assertEquals(updated.getMetadata().getResourceVersion(), "42");
+  }
+
+  @Test
+  public void testRereadNamespaceAndRetryUpdateOnConflict() throws InfrastructureException {
+    // given
+    Map<String, String> labels = Map.of("label.with.this", "yes");
+
+    prepareNamespace(NAMESPACE);
+    KubernetesNamespace kubernetesNamespace =
+        new KubernetesNamespace(cheClientFactory, executor, NAMESPACE, WORKSPACE_ID);
+
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, NAMESPACE);
+    doThrow(new KubernetesClientException("cannot patch", 403, new Status()))
+        .when(cheNamespaceResource)
+        .patch(any(PatchContext.class), any(Namespace.class));
+    // somebody else labels the namespace in between the two reads
+    when(cheNamespaceResource.get())
+        .thenReturn(
+            namespaceWith(null, null, "42"),
+            namespaceWith("foreign.controller/label", "set-by-somebody-else", "43"));
+
+    ArgumentCaptor<Namespace> updateCaptor = ArgumentCaptor.forClass(Namespace.class);
+    Resource updatedResource = mock(Resource.class);
+    doReturn(updatedResource).when(cheNamespaces).resource(updateCaptor.capture());
+    when(updatedResource.update())
+        .thenThrow(new KubernetesClientException("conflict", 409, new Status()))
+        .thenAnswer(a -> updateCaptor.getValue());
+
+    // when
+    kubernetesNamespace.prepare(true, labels, emptyMap());
+
+    // then
+    verify(updatedResource, times(2)).update();
+    Namespace updated = updateCaptor.getValue();
+    assertTrue(updated.getMetadata().getLabels().entrySet().containsAll(labels.entrySet()));
+    // the retry is built from the namespace as it is after the conflicting write
+    assertEquals(
+        updated.getMetadata().getLabels().get("foreign.controller/label"), "set-by-somebody-else");
+    assertEquals(updated.getMetadata().getResourceVersion(), "43");
+  }
+
+  @Test
   public void testDoNotFailWhenNoPermissionsToUpdateNamespace() throws InfrastructureException {
     // given
     Map<String, String> labels = Map.of("label.with.this", "yes", "and.this", "of courese");
@@ -479,26 +549,26 @@ public class KubernetesNamespaceTest {
     KubernetesNamespace kubernetesNamespace =
         new KubernetesNamespace(cheClientFactory, executor, NAMESPACE, WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    lenient().doReturn(cheKubeClient).when(cheClientFactory).create();
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, NAMESPACE);
+    doThrow(new KubernetesClientException("No permissions.", 403, new Status()))
+        .when(cheNamespaceResource)
+        .patch(any(PatchContext.class), any(Namespace.class));
+    doReturn(namespaceWith(null, null, "42")).when(cheNamespaceResource).get();
 
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    lenient().doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    ArgumentCaptor<Namespace> namespaceArgumentCaptor = ArgumentCaptor.forClass(Namespace.class);
-    lenient()
-        .doThrow(new KubernetesClientException("No permissions.", 403, new Status()))
-        .when(nonNamespaceOperation)
-        .createOrReplace(namespaceArgumentCaptor.capture());
+    Resource updatedResource = mock(Resource.class);
+    doReturn(updatedResource).when(cheNamespaces).resource(any(Namespace.class));
+    doThrow(new KubernetesClientException("No permissions.", 403, new Status()))
+        .when(updatedResource)
+        .update();
 
     // when
     kubernetesNamespace.prepare(true, labels, emptyMap());
 
     // then
-    Namespace updatedNamespace = namespaceArgumentCaptor.getValue();
-    assertTrue(
-        updatedNamespace.getMetadata().getLabels().entrySet().containsAll(labels.entrySet()));
-    assertEquals(updatedNamespace.getMetadata().getName(), NAMESPACE);
+    verify(cheNamespaceResource).patch(any(PatchContext.class), any(Namespace.class));
+    verify(updatedResource).update();
+    // and no exception is thrown
   }
 
   @Test(expectedExceptions = InfrastructureException.class)
@@ -506,26 +576,51 @@ public class KubernetesNamespaceTest {
     // given
     Map<String, String> labels = Map.of("label.with.this", "yes", "and.this", "of courese");
 
-    Namespace namespace = prepareNamespace(NAMESPACE);
+    prepareNamespace(NAMESPACE);
     KubernetesNamespace kubernetesNamespace =
         new KubernetesNamespace(cheClientFactory, executor, NAMESPACE, WORKSPACE_ID);
 
-    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
-    lenient().doReturn(cheKubeClient).when(cheClientFactory).create();
-
-    NonNamespaceOperation nonNamespaceOperation = mock(NonNamespaceOperation.class);
-    lenient().doReturn(nonNamespaceOperation).when(cheKubeClient).namespaces();
-
-    lenient()
-        .doThrow(new KubernetesClientException("Some other error", 500, new Status()))
-        .when(nonNamespaceOperation)
-        .createOrReplace(any(Namespace.class));
+    NonNamespaceOperation cheNamespaces = prepareCheSaNamespaces();
+    Resource cheNamespaceResource = prepareCheSaNamespaceResource(cheNamespaces, NAMESPACE);
+    doThrow(new KubernetesClientException("Some other error", 500, new Status()))
+        .when(cheNamespaceResource)
+        .patch(any(PatchContext.class), any(Namespace.class));
 
     // when
     kubernetesNamespace.prepare(true, labels, emptyMap());
+  }
 
-    // then
-    verify(nonNamespaceOperation).createOrReplace(namespace);
+  private static boolean isNullOrEmpty(Map<String, String> entries) {
+    return entries == null || entries.isEmpty();
+  }
+
+  private NonNamespaceOperation prepareCheSaNamespaces() throws InfrastructureException {
+    KubernetesClient cheKubeClient = mock(KubernetesClient.class);
+    lenient().doReturn(cheKubeClient).when(cheClientFactory).create();
+
+    NonNamespaceOperation cheNamespaces = mock(NonNamespaceOperation.class);
+    lenient().doReturn(cheNamespaces).when(cheKubeClient).namespaces();
+    return cheNamespaces;
+  }
+
+  private Resource prepareCheSaNamespaceResource(
+      NonNamespaceOperation cheNamespaces, String namespaceName) {
+    Resource resource = mock(Resource.class);
+    lenient().doReturn(resource).when(cheNamespaces).withName(namespaceName);
+    return resource;
+  }
+
+  private Namespace namespaceWith(String labelKey, String labelValue, String resourceVersion) {
+    NamespaceBuilder builder =
+        new NamespaceBuilder()
+            .withNewMetadata()
+            .withName(NAMESPACE)
+            .withResourceVersion(resourceVersion)
+            .endMetadata();
+    if (labelKey != null) {
+      builder = builder.editMetadata().addToLabels(labelKey, labelValue).endMetadata();
+    }
+    return builder.build();
   }
 
   private Resource prepareNamespaceResource(String namespaceName) {
